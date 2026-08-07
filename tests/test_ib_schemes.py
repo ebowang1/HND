@@ -21,6 +21,8 @@ import os
 import subprocess
 import sys
 import time
+from typing import Callable
+
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -54,8 +56,52 @@ def check(name: str, got: torch.Tensor, ref: torch.Tensor) -> bool:
     return False
 
 
+def live_measure(label: str, fn: Callable[[], object], num_bytes: int, num_messages: int,
+                 args: argparse.Namespace) -> dict[str, float]:
+    """Run a synchronous workload continuously and emit one latency window at a time."""
+    for _ in range(args.num_warmups):
+        fn()
+
+    window_samples: list[float] = []
+    measured = 0
+    last_stats: dict[str, float] | None = None
+
+    total = 'infinite' if args.live_forever else str(args.num_iters)
+
+    try:
+        while args.live_forever or measured < args.num_iters:
+            start = time.perf_counter()
+            fn()
+            window_samples.append((time.perf_counter() - start) * 1e6)
+            measured += 1
+
+            final_window = not args.live_forever and measured == args.num_iters
+            if len(window_samples) < args.live_report_every and not final_window:
+                continue
+
+            ordered = sorted(window_samples)
+            avg_us = sum(window_samples) / len(window_samples)
+            p99_us = ordered[min(len(ordered) - 1, round(0.99 * (len(ordered) - 1)))]
+            avg_gbs = num_bytes / avg_us / 1e3
+            msg_rate = num_messages / avg_us
+            print(f'[HND-LIVE] workload={label.strip()} iter={measured}/{total} '
+                  f'window={len(window_samples)} avg_us={avg_us:.1f} '
+                  f'avg_GB/s={avg_gbs:.2f} p99_us={p99_us:.1f} '
+                  f'Mmsg/s={msg_rate:.2f}', flush=True)
+            last_stats = {'p50': ordered[len(ordered) // 2], 'p99': p99_us,
+                          'min': ordered[0], 'mean': avg_us}
+            window_samples.clear()
+    except KeyboardInterrupt:
+        print('\n[HND-LIVE] stopped by user', flush=True)
+
+    return last_stats or {'p50': float('nan'), 'p99': float('nan'),
+                          'min': float('nan'), 'mean': float('nan')}
+
+
 def main(args: argparse.Namespace) -> int:
     assert hnd.HAS_IB, 'the ibverbs backend was not compiled'
+    assert args.live_report_every >= 0, '--live-report-every must be non-negative'
+    assert args.live_forever or args.num_iters > 0, '--num-iters must be positive'
     torch.cuda.set_device(args.gpu)
 
     print('=' * 104)
@@ -126,9 +172,14 @@ def main(args: argparse.Namespace) -> int:
     # ------------------------------------------------------------------ benchmarks
     def measure(label_stats):
         for label, fn, msgs in label_stats:
-            stats = bench_wall_latency(fn, num_warmups=args.num_warmups, num_iters=args.num_iters)
-            print(format_latency(label, stats, num_bytes, msgs))
+            if args.live_report_every > 0:
+                stats = live_measure(label, fn, num_bytes, msgs, args)
+            else:
+                stats = bench_wall_latency(fn, num_warmups=args.num_warmups,
+                                           num_iters=args.num_iters)
+                print(format_latency(label, stats, num_bytes, msgs))
             yield label, stats
+
 
     def zerocopy():
         engine.zerocopy_gather(scattered, num_sms=32, num_threads=256)
@@ -162,6 +213,12 @@ def main(args: argparse.Namespace) -> int:
     if args.only:
         workloads = [w for w in workloads if args.only in w[0]]
         assert workloads, f'--only {args.only!r} matched no workload'
+
+    if args.live_forever:
+        assert args.live_report_every > 0, '--live-forever requires --live-report-every > 0'
+        assert len(workloads) == 1, '--live-forever requires --only to select exactly one workload'
+    if args.live_report_every > 0:
+        assert not args.contend, 'live reporting and --contend cannot be combined in one invocation'
 
     print('\n' + '=' * 104)
     print('GPU idle')
@@ -218,7 +275,12 @@ if __name__ == '__main__':
 help='threads per CTA for scheme 1; one warp builds one work request'); parser.add_argument('--only', type=str, default=None, help='substring filter on workload labels, e.g. --only s1')
     parser.add_argument('--block', type=int, default=8); parser.add_argument('--max-sge', type=int, default=32, help='gather entries per work request for scheme 2')
     parser.add_argument('--num-warmups', type=int, default=10)
-    parser.add_argument('--num-iters', type=int, default=80)
+    parser.add_argument('--num-iters', type=int, default=80,
+                        help='benchmark iterations; with live reporting, total iterations unless --live-forever')
+    parser.add_argument('--live-report-every', type=int, default=0,
+                        help='emit [HND-LIVE] throughput/latency after this many iterations; 0 disables live reporting')
+    parser.add_argument('--live-forever', action='store_true',
+                        help='run one workload until Ctrl-C; requires --only and --live-report-every')
     parser.add_argument('--contend', action='store_true')
     parser.add_argument('--contend-seconds', type=int, default=300)
     parser.add_argument('--contend-warmup', type=int, default=20)
