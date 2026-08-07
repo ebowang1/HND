@@ -124,10 +124,16 @@ def start_server(args: argparse.Namespace) -> subprocess.Popen:
     return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
+def peer_command_line(args: argparse.Namespace) -> str:
+    return ' '.join(shlex.quote(part) for part in client_command(args))
+
+
 def start_client(args: argparse.Namespace) -> Optional[subprocess.Popen]:
-    inner = ' '.join(shlex.quote(part) for part in client_command(args))
+    inner = peer_command_line(args)
     if args.manual:
-        print(f'\n  Run this on 143 now, then press Enter here:\n    {inner}\n', flush=True)
+        print(f'\n  >>> Start the client on 143 now:\n\n    {inner}\n\n'
+              f'  >>> Then come back here and press Enter to open the measurement window.',
+              flush=True)
         input()
         return None
     command = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no',
@@ -262,8 +268,8 @@ def main(args: argparse.Namespace) -> int:
     if not args.skip_stream:
         assert args.server_ip, '--server-ip is required unless --skip-stream is given'
         assert args.manual or args.peer_host, 'give --peer-host, or use --manual'
-    assert args.perf_seconds > args.warmup_seconds + args.measure_seconds, \
-        '--perf-seconds must cover warmup plus the measurement window'
+        assert args.perf_seconds > args.warmup_seconds + args.measure_seconds, \
+            '--perf-seconds must cover warmup plus the measurement window'
     torch.cuda.set_device(args.gpu)
 
     print('=' * 104)
@@ -288,6 +294,11 @@ def main(args: argparse.Namespace) -> int:
           f'{num_bytes / 1024:.0f} KiB per gather, max_sge={args.max_sge}')
     print(f'HND dscp={args.hnd_dscp if args.hnd_dscp >= 0 else "unset"}, '
           f'stream dscp={args.peer_dscp if args.peer_dscp >= 0 else "unset"}')
+
+    if not args.skip_stream:
+        print('\nThe competing stream is driven from143 with this command, once per stream')
+        print(f'phase (phase 2 and phase 3), each time for {args.perf_seconds}s:')
+        print(f'\n    {peer_command_line(args)}\n')
 
     fill_pattern_(engine.host_storage(), owner_rank=0)
     engine.sync_device_mirror()
@@ -324,7 +335,7 @@ def main(args: argparse.Namespace) -> int:
 
     results = {}
     results['hnd_alone'] = measure_phase(
-        args, '1) HND alone (no external traffic)', hnd_body, with_stream=False)
+        args, f'HND measurement window -- {args.tag}', hnd_body, with_stream=False)
 
     if not args.skip_stream:
         results['stream_alone'] = measure_phase(
@@ -351,7 +362,7 @@ def main(args: argparse.Namespace) -> int:
         print(f'{name:<34}{hnd_bw:>12}{hnd_p99:>13}{stream:>14}'
               f'{data["wire"]["rx_gbps"]:>14.2f}{data["wire"]["tx_gbps"]:>14.2f}')
 
-    row('1) HND alone', results.get('hnd_alone'))
+    row(f'HND -- {args.tag}', results.get('hnd_alone'))
     row('2) stream alone', results.get('stream_alone'))
     row('3) concurrent', results.get('concurrent'))
 
@@ -423,5 +434,7 @@ if __name__ == '__main__':
     timing.add_argument('--num-warmups', type=int, default=20)
     timing.add_argument('--report-interval', type=float, default=2.0,
                         help='seconds between live HND windows; 0 disables them')
+    timing.add_argument('--tag', type=str, default='no external traffic',
+                        help='label for this run, e.g. "with low-prio stream"; only cosmetic')
 
     sys.exit(main(parser.parse_args()))
