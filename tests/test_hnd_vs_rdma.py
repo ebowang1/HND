@@ -76,12 +76,52 @@ def summarize(samples: List[float]) -> Dict[str, float]:
     }
 
 
+_IB_SYSFS_ROOT = '/sys/class/infiniband'
+
+# `port_rcv_data` / `port_xmit_data` are 32-bit counters expressed in 4-byte lanes, so they
+# roll over every 2^32 * 4 B. HND alone pushes several hundred GB through a 20 s window, which
+# wraps this a dozen times over and makes a plain delta meaningless. Deltas above this bound
+# are therefore reported as unreliable rather than silently believed.
+_PORT_COUNTER_SPAN = (1 << 32) * 4
+
+# 64-bit RoCE counters. `rx_write_requests` is the authoritative proof that the NIC responder
+# really executed the RDMA WRITEs, and it is immune to the wrap problem above.
+_HW_COUNTERS = ('rx_write_requests', 'rx_read_requests', 'out_of_buffer',
+                'req_cqe_error', 'resp_cqe_error', 'packet_seq_err')
+
+
+def read_hw_counters(device: str, port: int = 1) -> Dict[str, int]:
+    """Read the 64-bit RoCE hardware counters, which include NIC-internal loopback."""
+    base = os.path.join(_IB_SYSFS_ROOT, device, 'ports', str(port), 'hw_counters')
+    result = {}
+    for name in _HW_COUNTERS:
+        try:
+            with open(os.path.join(base, name), 'r') as handle:
+                result[name] = int(handle.read().strip())
+        except Exception:
+            result[name] = -1
+    return result
+
+
+def hw_deltas(before: Dict[str, int], after: Dict[str, int]) -> Dict[str, int]:
+    return {k: after[k] - before[k]
+            for k in after if k in before and before[k] >= 0 and after[k] >= before[k]}
+
+
 def wire_rates(before: Dict[str, int], after: Dict[str, int], seconds: float) -> Dict[str, float]:
-    """Gb/s seen on the physical port, derived from the sysfs byte counters."""
+    """
+    Gb/s derived from the IB port byte counters.
+
+    These are 32-bit and count NIC-internal loopback as well, so the result is only meaningful
+    when the traffic in the window stays well below `_PORT_COUNTER_SPAN`. The `reliable` flag
+    says whether that held; when it is false, use the perftest report and the hardware counters
+    instead of these numbers.
+    """
     rx = after.get('port_rcv_data_bytes', 0) - before.get('port_rcv_data_bytes', 0)
     tx = after.get('port_xmit_data_bytes', 0) - before.get('port_xmit_data_bytes', 0)
+    reliable = 0.0 <= rx < _PORT_COUNTER_SPAN * 0.5 and 0.0 <= tx < _PORT_COUNTER_SPAN * 0.5
     return {'rx_gbps': rx * 8 / seconds / 1e9, 'tx_gbps': tx * 8 / seconds / 1e9,
-            'rx_bytes': rx, 'tx_bytes': tx}
+            'rx_bytes': rx, 'tx_bytes': tx, 'reliable': 1.0 if reliable else 0.0}
 
 
 def parse_perftest_bw(output: str) -> Optional[float]:
@@ -231,14 +271,17 @@ def measure_phase(args: argparse.Namespace, label: str,
         time.sleep(args.warmup_seconds)
 
     before = hnd.read_port_counters(args.device, args.port)
+    hw_before = read_hw_counters(args.device, args.port)
     started = time.perf_counter()
     hnd_stats = hnd_body() if hnd_body is not None else None
     if hnd_body is None:
         idle_for(args.measure_seconds)
     window_seconds = time.perf_counter() - started
     after = hnd.read_port_counters(args.device, args.port)
+    hw_after = read_hw_counters(args.device, args.port)
 
     wire = wire_rates(before, after, window_seconds)
+    hw = hw_deltas(hw_before, hw_after)
     stream_bw = None
     if with_stream:
         timeout = args.perf_seconds + 60
@@ -247,8 +290,36 @@ def measure_phase(args: argparse.Namespace, label: str,
         if stream_bw is None:
             stream_bw = server_bw
 
-    print(f'  window={window_seconds:.1f}s  NIC {args.device}: '
-          f'rx={wire["rx_gbps"]:.2f} Gb/s, tx={wire["tx_gbps"]:.2f} Gb/s', flush=True)
+    print(f'  window={window_seconds:.1f}s', flush=True)
+
+    # 64-bit RoCE counters first: these are the trustworthy proof that the NIC executed the
+    # transfer, and unlike the byte counters they cannot roll over during a run.
+    writes = hw.get('rx_write_requests', -1)
+    reads = hw.get('rx_read_requests', -1)
+    if writes >= 0:
+        print(f'  NIC {args.device} hw_counters: rx_write_requests +{writes}, '
+              f'rx_read_requests +{reads}', flush=True)
+        if hnd_stats is not None and writes == 0:
+            print('  [!] rx_write_requests did not move: the NIC did NOT execute the transfer',
+                  flush=True)
+    else:
+        print(f'  [!] hw_counters unreadable under {_IB_SYSFS_ROOT}/{args.device}', flush=True)
+    for name in ('out_of_buffer', 'req_cqe_error', 'resp_cqe_error', 'packet_seq_err'):
+        if hw.get(name, 0) > 0:
+            print(f'  [!] {name} +{hw[name]} during this window', flush=True)
+
+    # Byte counters second, with an explicit reliability verdict. They are 32-bit and count
+    # loopback, so at HND's message rate they wrap many times per window.
+    if wire['reliable'] > 0:
+        print(f'  NIC {args.device} port bytes: rx={wire["rx_gbps"]:.2f} Gb/s, '
+              f'tx={wire["tx_gbps"]:.2f} Gb/s', flush=True)
+    else:
+        print(f'  NIC {args.device} port bytes: UNRELIABLE '
+              f'(32-bit counters wrapped every {_PORT_COUNTER_SPAN / 1e9:.1f} GB; '
+              f'raw delta rx={wire["rx_bytes"]}, tx={wire["tx_bytes"]}). '
+              f'Use the perftest report for the stream, andethtool vport counters on the host.',
+              flush=True)
+
     if stream_bw is not None:
         print(f'  perftest reported: {stream_bw:.2f} Gb/s', flush=True)
     if hnd_stats is not None:
@@ -256,7 +327,7 @@ def measure_phase(args: argparse.Namespace, label: str,
               f'({hnd_stats["gbits_per_s"]:.2f} Gb/s), avg {hnd_stats["mean"]:.1f} us, '
               f'p99 {hnd_stats["p99"]:.1f} us, {hnd_stats["iters"]} iters', flush=True)
 
-    return {'hnd': hnd_stats, 'stream_gbps': stream_bw, 'wire': wire,
+    return {'hnd': hnd_stats, 'stream_gbps': stream_bw, 'wire': wire, 'hw': hw,
             'seconds': window_seconds}
 
 
@@ -348,7 +419,7 @@ def main(args: argparse.Namespace) -> int:
     print('Summary')
     print('=' * 104)
     header = f'{"phase":<34}{"HND GB/s":>12}{"HND p99 us":>13}{"stream Gb/s":>14}' \
-             f'{"NIC rx Gb/s":>14}{"NIC tx Gb/s":>14}'
+             f'{"rx_write_req":>14}{"NIC rx Gb/s":>14}'
     print(header)
     print('-' * len(header))
 
@@ -359,8 +430,10 @@ def main(args: argparse.Namespace) -> int:
         hnd_bw = f'{stats["gbytes_per_s"]:.2f}' if stats else '-'
         hnd_p99 = f'{stats["p99"]:.1f}' if stats else '-'
         stream = f'{data["stream_gbps"]:.2f}' if data['stream_gbps'] is not None else '-'
-        print(f'{name:<34}{hnd_bw:>12}{hnd_p99:>13}{stream:>14}'
-              f'{data["wire"]["rx_gbps"]:>14.2f}{data["wire"]["tx_gbps"]:>14.2f}')
+        writes = data['hw'].get('rx_write_requests', -1)
+        writes_str = str(writes) if writes >= 0 else 'n/a'
+        rx = f'{data["wire"]["rx_gbps"]:.2f}' if data['wire']['reliable'] > 0 else 'wrapped'
+        print(f'{name:<34}{hnd_bw:>12}{hnd_p99:>13}{stream:>14}{writes_str:>14}{rx:>14}')
 
     row(f'HND -- {args.tag}', results.get('hnd_alone'))
     row('2) stream alone', results.get('stream_alone'))
@@ -379,9 +452,14 @@ def main(args: argparse.Namespace) -> int:
         print(f'Stream bandwidth retained under contention: {keep * 100:.1f}% '
               f'({solo["stream_gbps"]:.2f} -> {shared["stream_gbps"]:.2f} Gb/s)')
 
-    print('\nNote: HND runs on the loopback path, so its payload never crosses the wire. The')
-    print('NIC rx column is the inbound 143 -> 238 stream; a near-zero tx column confirms HND')
-    print('is not leaking onto egress. Contention here is NIC pipeline and PCIe, not ETS.')
+    print('\nNote: HND runs on the loopback path. Its payload is executed by the NIC -- which')
+    print('`rx_write_requests` proves -- but it never reaches the PHY, so it is invisible in the')
+    print('per-priority and *_phy counters. To separate loopback from wire traffic, run this on')
+    print('the host:')
+    print(f'ethtool -S<netdev of {args.device}> | grep -E '
+          f"'vport_unicast_(bytes|packets)|(rx|tx)_bytes_phy'")
+    print('vport counters should move while *_phy stays flat. Contention here is NIC pipeline')
+    print('and PCIe, not ETS: the bottleneck sits outside the scope of any egress scheduler.')
 
     engine.destroy()
     return 0
