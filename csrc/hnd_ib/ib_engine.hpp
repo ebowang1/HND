@@ -201,6 +201,43 @@ public:
                               /* use_write_sge = */ true, max_sge_per_wr);
     }
 
+    /** Load the contiguous GPU source used by the D2H cache-spill path. */
+    void load_d2h_source(const torch::Tensor& source) {
+        HND_HOST_ASSERT_MSG(source.scalar_type() == torch::kUInt8, "D2H source must be uint8");
+        HND_HOST_ASSERT_MSG(source.is_cuda() and source.is_contiguous(),
+                            "D2H source must be a contiguous CUDA tensor");
+        HND_HOST_ASSERT_MSG(source.dim() == 2 and source.size(1) == entry_bytes,
+                            "D2H source must have shape [num_entries, entry_bytes]");
+        HND_HOST_ASSERT_MSG(source.size(0) > 0 and source.size(0) <= num_max_fetch_entries,
+                            "D2H source exceeds the pre-allocated GPU source buffer");
+        const auto num_bytes = static_cast<size_t>(source.numel());
+        const auto stream = at::cuda::getCurrentCUDAStream();
+        CUDA_CHECK(cudaMemcpyAsync(device_ptr, source.data_ptr(), num_bytes,
+                                   cudaMemcpyDeviceToDevice, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        d2h_source_entries = static_cast<int>(source.size(0));
+    }
+
+    /**
+     * D2H cache spill with host-resident destination indices.
+     *
+     * `device_ptr[j]` is a contiguous GPU source entry; it is placed into
+     * `host_storage[indices[j]]`. RDMA READ uses one contiguous remote GPU range and a
+     * multi-SGE local host destination list, preserving the `max_sge_per_wr` batching model.
+     */
+    void scatter_read_host_indices(const torch::Tensor& indices, const int& max_sge_per_wr,
+                                   const int& timeout_ms) {
+        const auto num_entries = check_indices(indices, /* expect_cuda = */ false);
+        HND_HOST_ASSERT_MSG(d2h_source_entries >= num_entries,
+                            "load_d2h_source must provide at least as many entries as the D2H batch");
+        const auto num_completions = qp_set->post_read_batch_sge(
+            indices.data_ptr<int>(), num_entries,
+            device_mr, reinterpret_cast<uint64_t>(device_ptr),
+            host_mr, reinterpret_cast<uint64_t>(host_ptr),
+            static_cast<uint32_t>(entry_bytes), max_sge_per_wr);
+        qp_set->poll_completions(num_completions, timeout_ms);
+    }
+
     /// Baseline: SMs read host DDR over PCIe through the mapped pointer, no NIC involved.
     torch::Tensor zerocopy_gather(const torch::Tensor& indices, const int& num_sms,
                                   const int& num_threads) {
@@ -299,6 +336,7 @@ private:
     void* device_mirror = nullptr;
     ibv_mr* host_mr = nullptr;
     ibv_mr* device_mr = nullptr;
+    int d2h_source_entries = 0;
     std::vector<int> host_index_scratch;
     bool destroyed = false;
 
@@ -429,6 +467,8 @@ inline void register_ib_apis(pybind11::module_& m) {
         .def("gather_host_indices", &IBGatherEngine::gather_host_indices)
         .def("gather_write", &IBGatherEngine::gather_write)
         .def("gather_write_host_indices", &IBGatherEngine::gather_write_host_indices)
+        .def("load_d2h_source", &IBGatherEngine::load_d2h_source)
+        .def("scatter_read_host_indices", &IBGatherEngine::scatter_read_host_indices)
         .def("gather_gpu", &IBGatherEngine::gather_gpu)
         .def("read_recv", &IBGatherEngine::read_recv)
         .def("zerocopy_gather", &IBGatherEngine::zerocopy_gather)

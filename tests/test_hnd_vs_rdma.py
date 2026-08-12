@@ -296,11 +296,13 @@ def measure_phase(args: argparse.Namespace, label: str,
     # transfer, and unlike the byte counters they cannot roll over during a run.
     writes = hw.get('rx_write_requests', -1)
     reads = hw.get('rx_read_requests', -1)
+    expected_counter = 'rx_read_requests' if args.scheme == 'd2hhost' else 'rx_write_requests'
+    expected_requests = reads if args.scheme == 'd2hhost' else writes
     if writes >= 0:
         print(f'  NIC {args.device} hw_counters: rx_write_requests +{writes}, '
               f'rx_read_requests +{reads}', flush=True)
-        if hnd_stats is not None and writes == 0:
-            print('  [!] rx_write_requests did not move: the NIC did NOT execute the transfer',
+        if hnd_stats is not None and expected_requests == 0:
+            print(f'  [!] {expected_counter} did not move: the NIC did NOT execute the transfer',
                   flush=True)
     else:
         print(f'  [!] hw_counters unreadable under {_IB_SYSFS_ROOT}/{args.device}', flush=True)
@@ -380,28 +382,45 @@ def main(args: argparse.Namespace) -> int:
                               device='cuda', dtype=torch.int32)
     host_scattered = scattered.cpu()
     reference = engine.reference_gather(scattered)
+    d2h_expected = None
 
     if args.scheme == 's1':
         workload = lambda: engine.gather_gpu(scattered, max_sge_per_wr=args.max_sge,
                                              num_threads=args.gpu_threads)
     elif args.scheme == 's2':
         workload = lambda: engine.gather_write(scattered, max_sge_per_wr=args.max_sge)
-    else:
+    elif args.scheme == 's2host':
         workload = lambda: engine.gather_write_host_indices(host_scattered,
                                                            max_sge_per_wr=args.max_sge)
+    else:
+        # D2H cache spill: the source is contiguous on GPU, while `host_scattered` selects
+        # the final Host-cache slot for every source entry. Clear Host storage after loading
+        # the source so the correctness gate proves that RDMA actually populated the slots.
+        engine.load_d2h_source(reference)
+        d2h_expected = torch.zeros_like(engine.host_storage())
+        d2h_expected[host_scattered.to(torch.long)] = reference.cpu()
+        engine.host_storage().zero_()
+        workload = lambda: engine.scatter_read_host_indices(host_scattered,
+                                                             max_sge_per_wr=args.max_sge)
 
     print('\n--- correctness gate ---')
     workload()
-    if not torch.equal(engine.read_recv(num_fetch), reference):
+    if args.scheme == 'd2hhost':
+        correct = torch.equal(engine.host_storage(), d2h_expected)
+        expected_description = 'the reference D2H host-cache scatter'
+    else:
+        correct = torch.equal(engine.read_recv(num_fetch), reference)
+        expected_description = 'the reference gather'
+    if not correct:
         print(f'  [FAIL] {args.scheme} produced wrong data -- refusing to benchmark')
         engine.destroy()
         return 1
-    print(f'  [ok ] {args.scheme} matches the reference gather')
+    print(f'  [ok ] {args.scheme} matches {expected_description}')
     if args.print_sq_depth:
-        if args.scheme in ('s2', 's2host'):
+        if args.scheme in ('s2', 's2host', 'd2hhost'):
             print(engine.write_sq_stats())
         else:
-            print('[HND-IB] SQ depth diagnostics currently apply only to s2/s2host')
+            print('[HND-IB] SQ depth diagnostics currently apply only to CPU SGE schemes')
 
     for _ in range(args.num_warmups):
         workload()
@@ -424,8 +443,9 @@ def main(args: argparse.Namespace) -> int:
     print('\n' + '=' * 104)
     print('Summary')
     print('=' * 104)
+    hnd_request_counter = 'rx_read_req' if args.scheme == 'd2hhost' else 'rx_write_req'
     header = f'{"phase":<34}{"HND GB/s":>12}{"HND p99 us":>13}{"stream Gb/s":>14}' \
-             f'{"rx_write_req":>14}{"NIC rx Gb/s":>14}'
+             f'{hnd_request_counter:>14}{"NIC rx Gb/s":>14}'
     print(header)
     print('-' * len(header))
 
@@ -436,10 +456,11 @@ def main(args: argparse.Namespace) -> int:
         hnd_bw = f'{stats["gbytes_per_s"]:.2f}' if stats else '-'
         hnd_p99 = f'{stats["p99"]:.1f}' if stats else '-'
         stream = f'{data["stream_gbps"]:.2f}' if data['stream_gbps'] is not None else '-'
-        writes = data['hw'].get('rx_write_requests', -1)
-        writes_str = str(writes) if writes >= 0 else 'n/a'
+        request_name = 'rx_read_requests' if args.scheme == 'd2hhost' else 'rx_write_requests'
+        requests = data['hw'].get(request_name, -1)
+        requests_str = str(requests) if requests >= 0 else 'n/a'
         rx = f'{data["wire"]["rx_gbps"]:.2f}' if data['wire']['reliable'] > 0 else 'wrapped'
-        print(f'{name:<34}{hnd_bw:>12}{hnd_p99:>13}{stream:>14}{writes_str:>14}{rx:>14}')
+        print(f'{name:<34}{hnd_bw:>12}{hnd_p99:>13}{stream:>14}{requests_str:>14}{rx:>14}')
 
     row(f'HND -- {args.tag}', results.get('hnd_alone'))
     row('2) stream alone', results.get('stream_alone'))
@@ -482,8 +503,10 @@ if __name__ == '__main__':
     local.add_argument('--server-gid', type=int, default=3,
                        help='GID index the perftest server binds on238')
     local.add_argument('--sl', type=int, default=3)
-    local.add_argument('--scheme', choices=['s1', 's2', 's2host'], default='s1',
-                       help='s1 = GPU-initiated, s2 = CPU WRITE+SGE, s2host = CPU with host indices')
+    local.add_argument('--scheme', choices=['s1', 's2', 's2host', 'd2hhost'], default='s1',
+                       help='s1 = GPU-initiated H2D, s2 = CPU H2D with GPU indices, '
+                            's2host = CPU H2D with host indices, '
+                            'd2hhost = CPU D2H spill to host-indexed cache slots')
     local.add_argument('--entry-bytes', type=int, default=272)
     local.add_argument('--num-fetch', type=int, default=2048)
     local.add_argument('--num-storage-entries', type=int, default=262144)

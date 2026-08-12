@@ -168,6 +168,20 @@ class IBGather:
         """RDMA WRITE + SGE with host-resident indices: the pure RDMA cost of the fast path."""
         return self.runtime.gather_write_host_indices(indices, coalesce, max_sge_per_wr, timeout_ms)
 
+    def load_d2h_source(self, source: torch.Tensor) -> None:
+        """Load contiguous CUDA entries that `scatter_read_host_indices` spills to host cache."""
+        self.runtime.load_d2h_source(source)
+
+    def scatter_read_host_indices(self, indices: torch.Tensor, max_sge_per_wr: int = 32,
+                                  timeout_ms: int = 5000) -> None:
+        """
+        Spill contiguous GPU entries into indexed Host cache slots via multi-SGE RDMA READ.
+
+        For every position ``j``, ``host_storage()[indices[j]]`` receives GPU source entry ``j``.
+        Indices must be a contiguous CPU int32 tensor.
+        """
+        self.runtime.scatter_read_host_indices(indices, max_sge_per_wr, timeout_ms)
+
     def read_recv(self, num_entries: int) -> torch.Tensor:
         """
         Read the receive buffer safely after a transfer.

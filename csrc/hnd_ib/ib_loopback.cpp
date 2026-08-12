@@ -442,6 +442,7 @@ int LoopbackQPSet::post_write_batch_sge(const int* entry_indices, const int num_
     last_write_num_messages = num_messages;
     last_write_num_wrs = num_wrs;
     last_write_sge_per_wr = sge_per_wr;
+    last_write_submission_kind = "RDMA_WRITE H2D";
     last_write_wrs_per_qp.assign(static_cast<size_t>(num_qps), 0);
 
     if (static_cast<int>(wr_scratch.size()) < num_wrs)
@@ -485,6 +486,68 @@ int LoopbackQPSet::post_write_batch_sge(const int* entry_indices, const int num_
         ibv_send_wr* bad_wr = nullptr;
         const auto rc = ibv_post_send(qps[q], &wr_scratch[wr_begin], &bad_wr);
         IB_CHECK(rc == 0, "ibv_post_send (RDMA_WRITE) failed (rc=" + std::to_string(rc) + ")");
+        ++ num_completions;
+    }
+    total_write_wqes_posted += static_cast<uint64_t>(num_wrs);
+    return num_completions;
+}
+
+int LoopbackQPSet::post_read_batch_sge(const int* dst_entry_indices, const int num_entries,
+                                       const ibv_mr* src_mr, const uint64_t src_base,
+                                       const ibv_mr* dst_mr, const uint64_t dst_base,
+                                       const uint32_t entry_bytes, const int max_sge_per_wr) {
+    HND_HOST_ASSERT(num_entries > 0);
+    const auto sge_per_wr = std::max(1, std::min(max_sge_per_wr, static_cast<int>(max_send_sge)));
+    const auto num_wrs = (num_entries + sge_per_wr - 1) / sge_per_wr;
+    const auto wr_per_qp = (num_wrs + num_qps - 1) / num_qps;
+    const auto sq_capacity = granted_max_send_wr > 0 ? granted_max_send_wr : max_send_wr;
+    HND_HOST_ASSERT_MSG(wr_per_qp <= sq_capacity,
+                        "batch too large for the send queue; raise max_send_wr or num_qps");
+
+    last_write_num_messages = num_entries;
+    last_write_num_wrs = num_wrs;
+    last_write_sge_per_wr = sge_per_wr;
+    last_write_submission_kind = "RDMA_READ D2H";
+    last_write_wrs_per_qp.assign(static_cast<size_t>(num_qps), 0);
+
+    if (static_cast<int>(wr_scratch.size()) < num_wrs)
+        wr_scratch.resize(num_wrs);
+    if (static_cast<int>(sge_scratch.size()) < num_entries)
+        sge_scratch.resize(num_entries);
+
+    int num_completions = 0;
+    for (int q = 0; q < num_qps; ++ q) {
+        const auto wr_begin = q * wr_per_qp;
+        const auto wr_end = std::min(wr_begin + wr_per_qp, num_wrs);
+        if (wr_begin >= wr_end)
+            break;
+        last_write_wrs_per_qp[static_cast<size_t>(q)] = wr_end - wr_begin;
+
+        for (int w = wr_begin; w < wr_end; ++ w) {
+            const auto sge_begin = w * sge_per_wr;
+            const auto sge_end = std::min(sge_begin + sge_per_wr, num_entries);
+            for (int i = sge_begin; i < sge_end; ++ i) {
+                auto& sge = sge_scratch[i];
+                sge.addr = dst_base + static_cast<uint64_t>(dst_entry_indices[i]) * entry_bytes;
+                sge.length = entry_bytes;
+                sge.lkey = dst_mr->lkey;
+            }
+
+            auto& wr = wr_scratch[w];
+            std::memset(&wr, 0, sizeof(wr));
+            wr.wr_id = static_cast<uint64_t>(w);
+            wr.sg_list = &sge_scratch[sge_begin];
+            wr.num_sge = sge_end - sge_begin;
+            wr.opcode = IBV_WR_RDMA_READ;
+            wr.send_flags = (w == wr_end - 1) ? IBV_SEND_SIGNALED : 0;
+            wr.wr.rdma.remote_addr = src_base + static_cast<uint64_t>(sge_begin) * entry_bytes;
+            wr.wr.rdma.rkey = src_mr->rkey;
+            wr.next = (w == wr_end - 1) ? nullptr : &wr_scratch[w + 1];
+        }
+
+        ibv_send_wr* bad_wr = nullptr;
+        const auto rc = ibv_post_send(qps[q], &wr_scratch[wr_begin], &bad_wr);
+        IB_CHECK(rc == 0, "ibv_post_send (RDMA_READ D2H) failed (rc=" + std::to_string(rc) + ")");
         ++ num_completions;
     }
     total_write_wqes_posted += static_cast<uint64_t>(num_wrs);
@@ -539,14 +602,15 @@ std::string LoopbackQPSet::describe() const {
 
 std::string LoopbackQPSet::describe_last_write_submission() const {
     const auto sq_capacity = granted_max_send_wr > 0 ? granted_max_send_wr : max_send_wr;
-    std::string text = "[HND-IB] S2 SQ | capacity=" + std::to_string(sq_capacity) +
+    std::string text = "[HND-IB] CPU SGE SQ | capacity=" + std::to_string(sq_capacity) +
                        " WQE/QP";
     if (last_write_num_wrs == 0)
-        return text + " | no WRITE+SGE batch submitted";
+        return text + " | no CPU SGE batch submitted";
 
     int active_qps = 0;
     int peak_depth = 0;
-    text += " | last_batch=" + std::to_string(last_write_num_wrs) +
+    text += " | kind=" + last_write_submission_kind +
+            " | last_batch=" + std::to_string(last_write_num_wrs) +
             " WQE from " + std::to_string(last_write_num_messages) +
             " SGE messages | max_sge_per_wqe=" + std::to_string(last_write_sge_per_wr) +
             " | submitted_depth_per_qp=[";

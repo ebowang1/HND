@@ -147,6 +147,18 @@ public:
                              const ibv_mr* dst_mr, uint64_t dst_base,
                              uint32_t entry_bytes, bool coalesce, int max_sge_per_wr);
 
+    /**
+     * Post multi-SGE RDMA READs for D2H cache spill.
+     *
+     * The remote source is a contiguous GPU range; each local SGE names one scattered host
+     * cache destination. Thus one READ transfers consecutive GPU entries into up to
+     * `max_sge_per_wr` host slots selected by `dst_entry_indices`.
+     */
+    int post_read_batch_sge(const int* dst_entry_indices, int num_entries,
+                            const ibv_mr* src_mr, uint64_t src_base,
+                            const ibv_mr* dst_mr, uint64_t dst_base,
+                            uint32_t entry_bytes, int max_sge_per_wr);
+
     /// Block until `num_completions` completions arrive, throwing on any CQE error.
     void poll_completions(int num_completions, int timeout_ms);
 
@@ -201,6 +213,7 @@ private:
     int last_write_num_messages = 0;
     int last_write_num_wrs = 0;
     int last_write_sge_per_wr = 0;
+    std::string last_write_submission_kind;
     std::vector<int> last_write_wrs_per_qp;
     bool cross_nic = false;
     bool destroyed = false;
