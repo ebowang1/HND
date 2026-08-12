@@ -238,10 +238,14 @@ ibv_qp* LoopbackQPSet::create_qp(ibv_pd* on_pd, ibv_cq* on_cq, const uint32_t de
 
     auto* qp = ibv_create_qp(on_pd, &init_attr);
     IB_CHECK(qp != nullptr, "ibv_create_qp failed (try lowering max_send_wr or num_qps)");
-    // `ibv_create_qp` writes back the capabilities actually granted. Only the transmit side's
-    // gather capacity matters, and it is the first one created.
-    if (max_send_sge == 1 and on_pd == pd)
+    // `ibv_create_qp` writes back the capabilities actually granted. Only transmit-side
+    // capacities matter for posting, and every transmit QP must be able to accept a batch.
+    if (on_pd == pd) {
         max_send_sge = std::max(1u, init_attr.cap.max_send_sge);
+        const auto granted = static_cast<int>(init_attr.cap.max_send_wr);
+        granted_max_send_wr = granted_max_send_wr == 0
+            ? granted : std::min(granted_max_send_wr, granted);
+    }
     return qp;
 }
 
@@ -431,8 +435,14 @@ int LoopbackQPSet::post_write_batch_sge(const int* entry_indices, const int num_
     const auto sge_per_wr = std::max(1, std::min(max_sge_per_wr, static_cast<int>(max_send_sge)));
     const auto num_wrs = (num_messages + sge_per_wr - 1) / sge_per_wr;
     const auto wr_per_qp = (num_wrs + num_qps - 1) / num_qps;
-    HND_HOST_ASSERT_MSG(wr_per_qp <= max_send_wr,
+    const auto sq_capacity = granted_max_send_wr > 0 ? granted_max_send_wr : max_send_wr;
+    HND_HOST_ASSERT_MSG(wr_per_qp <= sq_capacity,
                         "batch too large for the send queue; raise max_send_wr or num_qps");
+
+    last_write_num_messages = num_messages;
+    last_write_num_wrs = num_wrs;
+    last_write_sge_per_wr = sge_per_wr;
+    last_write_wrs_per_qp.assign(static_cast<size_t>(num_qps), 0);
 
     if (static_cast<int>(wr_scratch.size()) < num_wrs)
         wr_scratch.resize(num_wrs);
@@ -445,6 +455,7 @@ int LoopbackQPSet::post_write_batch_sge(const int* entry_indices, const int num_
         const auto wr_end = std::min(wr_begin + wr_per_qp, num_wrs);
         if (wr_begin >= wr_end)
             break;
+        last_write_wrs_per_qp[static_cast<size_t>(q)] = wr_end - wr_begin;
 
         for (int w = wr_begin; w < wr_end; ++ w) {
             const auto msg_begin = w * sge_per_wr;
@@ -476,6 +487,7 @@ int LoopbackQPSet::post_write_batch_sge(const int* entry_indices, const int num_
         IB_CHECK(rc == 0, "ibv_post_send (RDMA_WRITE) failed (rc=" + std::to_string(rc) + ")");
         ++ num_completions;
     }
+    total_write_wqes_posted += static_cast<uint64_t>(num_wrs);
     return num_completions;
 }
 
@@ -521,7 +533,37 @@ std::string LoopbackQPSet::describe() const {
       " | sl=" + std::to_string(sl) +
         " | max_rd_atomic=" + std::to_string(max_rd_atomic) +
     " | max_send_sge=" + std::to_string(max_send_sge) +
-       " | max_send_wr=" + std::to_string(max_send_wr);
+       " | max_send_wr_requested=" + std::to_string(max_send_wr) +
+       " | max_send_wr_granted=" + std::to_string(granted_max_send_wr);
+}
+
+std::string LoopbackQPSet::describe_last_write_submission() const {
+    const auto sq_capacity = granted_max_send_wr > 0 ? granted_max_send_wr : max_send_wr;
+    std::string text = "[HND-IB] S2 SQ | capacity=" + std::to_string(sq_capacity) +
+                       " WQE/QP";
+    if (last_write_num_wrs == 0)
+        return text + " | no WRITE+SGE batch submitted";
+
+    int active_qps = 0;
+    int peak_depth = 0;
+    text += " | last_batch=" + std::to_string(last_write_num_wrs) +
+            " WQE from " + std::to_string(last_write_num_messages) +
+            " SGE messages | max_sge_per_wqe=" + std::to_string(last_write_sge_per_wr) +
+            " | submitted_depth_per_qp=[";
+    for (size_t q = 0; q < last_write_wrs_per_qp.size(); ++ q) {
+        const auto depth = last_write_wrs_per_qp[q];
+        if (q != 0)
+            text += ",";
+        text += std::to_string(depth);
+        if (depth > 0)
+            ++ active_qps;
+        peak_depth = std::max(peak_depth, depth);
+    }
+    text += "] | active_qps=" + std::to_string(active_qps) +
+            " | peak_submitted_depth=" + std::to_string(peak_depth) +
+            " WQE/QP | cumulative_posted=" + std::to_string(total_write_wqes_posted) +
+            " WQE | outstanding_after_wait=0";
+    return text;
 }
 
 void LoopbackQPSet::destroy() {

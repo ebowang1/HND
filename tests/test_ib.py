@@ -48,6 +48,7 @@ def build(args: argparse.Namespace, num_qps: int, device_name=None, mirror=True)
                         num_max_fetch_entries=args.num_fetch,
                         entry_bytes=args.entry_bytes,
                         num_qps=num_qps,
+                        qp_queue_depth=args.qp_queue_depth,
                         device_name=device_name or args.device,
                         gid_index=args.gid_index,
                         with_device_mirror=mirror)
@@ -218,6 +219,8 @@ if __name__ == '__main__':
     parser.add_argument('--num-storage-entries', type=int, default=65536, help='64 MB by default')
     parser.add_argument('--num-fetch', type=int, default=1024)
     parser.add_argument('--num-qps', type=int, default=8)
+    parser.add_argument('--qp-queue-depth', type=int, default=1024,
+                        help='fixed SQ capacity requested for every HND QP, in WQEs; 1024 covers the default one-QP READ sweep')
     parser.add_argument('--block', type=int, default=8)
     parser.add_argument('--sge-sweep', type=int, nargs='+', default=[1, 2, 4, 8, 16, 32])
     parser.add_argument('--qp-sweep', type=int, nargs='+', default=[1, 2, 4, 8, 16, 32])

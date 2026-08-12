@@ -38,21 +38,19 @@ public:
    const int64_t& num_storage_entries, const int64_t& num_max_fetch_entries,
             const int& entry_bytes, const int& num_qps, const int& sl,
      const bool& with_device_mirror, const int& gpu_num_qps,
-                   const int& traffic_class, const std::string& egress_device_name):
+                   const int& traffic_class, const std::string& egress_device_name,
+                   const int& qp_queue_depth):
  num_storage_entries(num_storage_entries), num_max_fetch_entries(num_max_fetch_entries),
-        entry_bytes(entry_bytes), gpu_num_qps(gpu_num_qps) {
+        entry_bytes(entry_bytes), qp_queue_depth(qp_queue_depth), gpu_num_qps(gpu_num_qps) {
         // RDMA itself places no alignment requirement on a transfer length; the 4-byte floor
         // comes from the on-device baselines, which need a vector type to copy with.
         HND_HOST_ASSERT_MSG(entry_bytes > 0 and entry_bytes % 4 == 0,
                             "entry_bytes must be a positive multiple of 4");
         HND_HOST_ASSERT(num_storage_entries > 0 and num_max_fetch_entries > 0 and num_qps > 0);
+        HND_HOST_ASSERT_MSG(qp_queue_depth > 0, "qp_queue_depth must be positive");
 
-        // Each QP must be able to hold its slice of the largest batch in one post
-        const auto per_qp = (num_max_fetch_entries + num_qps - 1) / num_qps;
-        const auto max_send_wr = static_cast<int>(std::max<int64_t>(64, per_qp + 8));
-
-     qp_set = std::make_unique<LoopbackQPSet>(device_name, static_cast<uint8_t>(port_num),
-        gid_index, num_qps, max_send_wr, sl,
+        qp_set = std::make_unique<LoopbackQPSet>(device_name, static_cast<uint8_t>(port_num),
+        gid_index, num_qps, qp_queue_depth, sl,
       traffic_class, egress_device_name);
 
         host_num_bytes = num_storage_entries * entry_bytes;
@@ -129,6 +127,7 @@ public:
     int get_max_rd_atomic() const { return static_cast<int>(qp_set->get_max_rd_atomic()); }
     int get_max_send_sge() const { return static_cast<int>(qp_set->get_max_send_sge()); }
     int get_num_qps() const { return qp_set->get_num_qps(); }
+    std::string write_sq_stats() const { return qp_set->describe_last_write_submission(); }
 
     torch::Tensor host_storage_tensor() const {
         return torch::from_blob(host_ptr, {num_storage_entries, static_cast<int64_t>(entry_bytes)},
@@ -291,6 +290,7 @@ private:
     std::unique_ptr<LoopbackQPSet> qp_set;
     int64_t num_storage_entries = 0, num_max_fetch_entries = 0;
     int entry_bytes = 0;
+    int qp_queue_depth = 0;  // fixed requested SQ capacity, in WQEs per QP
     int64_t host_num_bytes = 0, device_num_bytes = 0;
 
     void* host_ptr = nullptr;
@@ -317,10 +317,8 @@ private:
 
     void init_gpu_path(const std::string& device_name, const int port_num, const int gid_index,
                        const int sl) {
-        const auto per_qp = (num_max_fetch_entries + gpu_num_qps - 1) / gpu_num_qps;
-        const auto max_send_wr = static_cast<int>(std::max<int64_t>(64, per_qp + 8));
         gpu_qp_set = std::make_unique<LoopbackQPSet>(device_name, static_cast<uint8_t>(port_num),
-                                                     gid_index, gpu_num_qps, max_send_wr, sl);
+                                                     gid_index, gpu_num_qps, qp_queue_depth, sl);
         gpu_host_mr = gpu_qp_set->register_src_region(host_ptr, static_cast<size_t>(host_num_bytes));
 gpu_device_mr = gpu_qp_set->register_dst_region(device_ptr, static_cast<size_t>(device_num_bytes));
 
@@ -415,12 +413,13 @@ inline void register_ib_apis(pybind11::module_& m) {
 
     pybind11::class_<IBGatherEngine>(m, "IBGatherEngine")
         .def(pybind11::init<std::string, int, int, int64_t, int64_t, int, int, int, bool, int,
-      int, std::string>())
+      int, std::string, int>())
         .def("destroy", &IBGatherEngine::destroy)
         .def("describe", &IBGatherEngine::describe)
         .def("get_max_rd_atomic", &IBGatherEngine::get_max_rd_atomic)
         .def("get_max_send_sge", &IBGatherEngine::get_max_send_sge)
         .def("get_num_qps", &IBGatherEngine::get_num_qps)
+        .def("write_sq_stats", &IBGatherEngine::write_sq_stats)
         .def("get_gpu_num_qps", &IBGatherEngine::get_gpu_num_qps)
         .def("host_storage_tensor", &IBGatherEngine::host_storage_tensor)
         .def("host_storage_device_alias", &IBGatherEngine::host_storage_device_alias)

@@ -354,6 +354,7 @@ def main(args: argparse.Namespace) -> int:
                           num_max_fetch_entries=num_fetch,
                           entry_bytes=entry_bytes,
                           num_qps=args.num_qps,
+                          qp_queue_depth=args.qp_queue_depth,
                           gpu_num_qps=args.gpu_num_qps if args.scheme == 's1' else 0,
                           device_name=args.device,
                           port_num=args.port,
@@ -396,6 +397,11 @@ def main(args: argparse.Namespace) -> int:
         engine.destroy()
         return 1
     print(f'  [ok ] {args.scheme} matches the reference gather')
+    if args.print_sq_depth:
+        if args.scheme in ('s2', 's2host'):
+            print(engine.write_sq_stats())
+        else:
+            print('[HND-IB] SQ depth diagnostics currently apply only to s2/s2host')
 
     for _ in range(args.num_warmups):
         workload()
@@ -482,9 +488,13 @@ if __name__ == '__main__':
     local.add_argument('--num-fetch', type=int, default=2048)
     local.add_argument('--num-storage-entries', type=int, default=262144)
     local.add_argument('--num-qps', type=int, default=16)
+    local.add_argument('--qp-queue-depth', type=int, default=64,
+                       help='fixed SQ capacity requested for every HND QP, in WQEs')
     local.add_argument('--gpu-num-qps', type=int, default=16)
     local.add_argument('--gpu-threads', type=int, default=128)
     local.add_argument('--max-sge', type=int, default=30)
+    local.add_argument('--print-sq-depth', action='store_true',
+                       help='print S2/S2host per-QP WQE depth and cumulative posted WQEs after correctness')
     local.add_argument('--hnd-dscp', type=int, default=-1,
                        help='DSCP for the HND queue pairs; -1 keeps the sysfs default')
 

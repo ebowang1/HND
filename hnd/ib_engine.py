@@ -61,6 +61,7 @@ class IBGather:
         num_max_fetch_entries: capacity of the HBM receive buffer, in entries.
         entry_bytes: fixed payload per entry; must be a multiple of 16.
         num_qps: number of loopback queue pairs.
+        qp_queue_depth: fixed send-queue capacity requested for every QP, in WQEs.
 
             This is the single most important knob. An RDMA READ occupies a slot in the QP's
             outstanding-read budget (`max_rd_atomic`, typically 16 on CX7), so one QP can only
@@ -79,6 +80,7 @@ class IBGather:
                  num_max_fetch_entries: int,
                  entry_bytes: int = 1024,
                  num_qps: int = 8,
+                 qp_queue_depth: int = 64,
                  gpu_num_qps: int = 0,
                  device_name: Optional[str] = None,
                  port_num: int = 1,
@@ -89,6 +91,7 @@ class IBGather:
  egress_device_name: Optional[str] = None):
         assert entry_bytes > 0 and entry_bytes % 4 == 0, 'entry_bytes must be a multiple of 4'
         assert num_qps > 0
+        assert qp_queue_depth > 0, 'qp_queue_depth must be positive'
 
         if device_name is None:
             device_name = pick_device_for_gpu()
@@ -102,7 +105,7 @@ class IBGather:
             device_name, port_num, gid_index,
             num_storage_entries, num_max_fetch_entries, entry_bytes,
       num_qps, sl, with_device_mirror, gpu_num_qps,
-       traffic_class, self.egress_device_name)
+       traffic_class, self.egress_device_name, qp_queue_depth)
         self._destroyed = False
 
     # ------------------------------------------------------------------ buffers
@@ -225,6 +228,10 @@ class IBGather:
 
     def describe(self) -> str:
         return self.runtime.describe()
+
+    def write_sq_stats(self) -> str:
+        """Return the last S2/S2host WRITE+SGE submission's SQ depth diagnostics."""
+        return self.runtime.write_sq_stats()
 
     @property
     def max_rd_atomic(self) -> int:

@@ -116,6 +116,7 @@ def main(args: argparse.Namespace) -> int:
                           num_max_fetch_entries=num_fetch,
                           entry_bytes=entry_bytes,
                           num_qps=args.num_qps,
+                          qp_queue_depth=args.qp_queue_depth,
                           gpu_num_qps=args.gpu_num_qps,
                           device_name=args.device,
                           gid_index=args.gid_index,
@@ -269,6 +270,8 @@ if __name__ == '__main__':
     parser.add_argument('--num-storage-entries', type=int, default=65536)
     parser.add_argument('--num-fetch', type=int, default=1024)
     parser.add_argument('--num-qps', type=int, default=8)
+    parser.add_argument('--qp-queue-depth', type=int, default=64,
+                        help='fixed SQ capacity requested for every HND QP, in WQEs')
     parser.add_argument('--gpu-num-qps', type=int, default=8,
       help='queue pairs for scheme 1; also fixes its CTA count, one CTA per QP')
     parser.add_argument('--gpu-threads', type=int, default=256,

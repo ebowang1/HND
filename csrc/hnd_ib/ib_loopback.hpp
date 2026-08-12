@@ -155,6 +155,9 @@ public:
     uint32_t get_max_send_sge() const { return max_send_sge; }
     bool is_cross_nic() const { return cross_nic; }
 
+    /// Last CPU WRITE+SGE submission and its cumulative WQE count, for test diagnostics.
+    std::string describe_last_write_submission() const;
+
     /// Raw queue pair on the transmit side, for handing the doorbell path to CUDA (see
     /// `GpuPostableQP`). A QP exposed this way must not also be driven by `ibv_post_send`,
     /// since the two would disagree about the producer index.
@@ -185,11 +188,20 @@ private:
     };
 
     int num_qps = 0;
-    int max_send_wr = 0;
+    int max_send_wr = 0;          // requested SQ capacity, in work requests per QP
+    int granted_max_send_wr = 0;  // minimum capacity granted across transmit QPs
     int sl = 0;
     int traffic_class = 0;
     uint32_t max_rd_atomic = 0;
     uint32_t max_send_sge = 1;   // actual per-WR SGE capacity granted by the device
+
+    // S2/S2host diagnostics. A gather call waits for its tail CQEs, so these record the
+    // per-QP depth submitted by the last batch rather than an asynchronous live depth.
+    uint64_t total_write_wqes_posted = 0;
+    int last_write_num_messages = 0;
+    int last_write_num_wrs = 0;
+    int last_write_sge_per_wr = 0;
+    std::vector<int> last_write_wrs_per_qp;
     bool cross_nic = false;
     bool destroyed = false;
     ibv_mtu path_mtu = IBV_MTU_1024;   // min of both endpoints in cross-NIC mode
