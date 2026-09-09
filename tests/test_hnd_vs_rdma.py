@@ -378,8 +378,13 @@ def main(args: argparse.Namespace) -> int:
     engine.sync_device_mirror()
     torch.cuda.synchronize()
 
-    scattered = torch.randint(0, args.num_storage_entries, (num_fetch,),
-                              device='cuda', dtype=torch.int32)
+    # D2H writes each contiguous GPU entry into a Host-cache destination slot. Cache allocation
+    # must provide distinct slots; repeated destinations would create a cross-QP write race.
+    if args.scheme == 'd2hhost':
+        scattered = torch.randperm(args.num_storage_entries, device='cuda', dtype=torch.int32)[:num_fetch]
+    else:
+        scattered = torch.randint(0, args.num_storage_entries, (num_fetch,),
+                                  device='cuda', dtype=torch.int32)
     host_scattered = scattered.cpu()
     reference = engine.reference_gather(scattered)
     d2h_expected = None
