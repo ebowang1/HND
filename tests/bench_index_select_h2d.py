@@ -2,6 +2,7 @@
 import ctypes
 import statistics
 import sys
+import time
 
 import torch
 
@@ -110,35 +111,98 @@ class UvaHostTable:
             self.host_ptr = 0
 
 
-def build_indices(num_rows, gather_rows, mode, device):
+def build_indices(num_rows, gather_rows, mode, device, unique=False):
     if mode == "sequential":
         max_start = max(1, num_rows - gather_rows)
         start = int(torch.randint(0, max_start, (1,)).item())
         return torch.arange(start, start + gather_rows, dtype=torch.long, device=device)
     if mode == "random":
+        if unique:
+            # d2h destination slots must not repeat, otherwise concurrent writes race
+            return torch.randperm(num_rows, device=device, dtype=torch.long)[:gather_rows].clone()
         return torch.randint(0, num_rows, (gather_rows,), dtype=torch.long, device=device)
     raise ValueError("unknown index mode: " + str(mode))
 
 
-def run_case(weight, gather_rows, mode, device, warmup, iters):
+def run_case(weight, gather_rows, mode, device, warmup, iters, report_interval=0,
+             duration=0.0, report_sec=0.0, direction="h2d", src=None):
     hidden = weight.shape[1]
     elem = weight.element_size()
     moved_bytes = gather_rows * hidden * elem
-    output = torch.empty((gather_rows, hidden), dtype=weight.dtype, device=device)
-    idx_list = [build_indices(weight.shape[0], gather_rows, mode, device) for _ in range(warmup + iters)]
+
+    # index pool: cycled so that duration mode does not allocate forever
+    pool_n = max(1, min(warmup + max(iters, 1), 512))
+    if direction == "d2h":
+        pool_n = min(pool_n, 64)  # randperm is much heavier than randint
+
+    if direction == "d2h":
+        # weight is the UVA host-backed DESTINATION table; src is a contiguous GPU source.
+        # index_copy_ writes src[j] into host_table[idx[j]] -> real D2H scattered writes,
+        # mirroring HND's d2hhost cache-spill semantics.
+        assert src is not None, "d2h needs a GPU source tensor"
+        idx_pool = [build_indices(weight.shape[0], gather_rows, mode, device, unique=True)
+                    for _ in range(pool_n)]
+
+        def do(index):
+            weight.index_copy_(0, index, src)
+    else:
+        output = torch.empty((gather_rows, hidden), dtype=weight.dtype, device=device)
+        idx_pool = [build_indices(weight.shape[0], gather_rows, mode, device)
+                    for _ in range(pool_n)]
+
+        def do(index):
+            torch.index_select(weight, 0, index.reshape(-1), out=output.reshape(-1, hidden))
+
     for i in range(warmup):
-        torch.index_select(weight, 0, idx_list[i].reshape(-1), out=output.reshape(-1, hidden))
+        do(idx_pool[i % pool_n])
     torch.cuda.synchronize()
+
     times_ms = []
     start_evt = torch.cuda.Event(enable_timing=True)
     end_evt = torch.cuda.Event(enable_timing=True)
-    for i in range(iters):
-        idx = idx_list[warmup + i]
+    win_ms = 0.0
+    win_n = 0
+    t0 = time.time()
+    last_report = t0
+    i = 0
+    while True:
+        if duration > 0:
+            if time.time() - t0 >= duration:
+                break
+        elif i >= iters:
+            break
+        idx = idx_pool[i % pool_n]
         start_evt.record()
-        torch.index_select(weight, 0, idx.reshape(-1), out=output.reshape(-1, hidden))
+        do(idx)
         end_evt.record()
         end_evt.synchronize()
-        times_ms.append(start_evt.elapsed_time(end_evt))
+        dt = start_evt.elapsed_time(end_evt)
+        times_ms.append(dt)
+        i += 1
+        win_ms += dt
+        win_n += 1
+
+        do_report = False
+        if report_sec > 0:
+            now = time.time()
+            if now - last_report >= report_sec:
+                last_report = now
+                do_report = True
+        elif report_interval > 0 and win_n >= report_interval:
+            do_report = True
+
+        if do_report and win_n > 0:
+            avg_ms = win_ms / win_n
+            if duration > 0:
+                prog = "t %6.1f/%-6.1fs" % (time.time() - t0, duration)
+            else:
+                prog = "iter %6d/%-6d" % (i, iters)
+            print("  [live] %s hidden=%d row_B=%d mode=%-10s %s  calls %6d  avg %8.3f ms  BW %7.2f GB/s" % (
+                direction.upper(), hidden, hidden * elem, mode, prog, win_n,
+                avg_ms, moved_bytes / (avg_ms / 1e3) / 1e9), flush=True)
+            win_ms = 0.0
+            win_n = 0
+
     t_ms = statistics.median(times_ms)
     t_min = min(times_ms)
     return {
@@ -181,6 +245,15 @@ def main():
     p.add_argument("--modes", type=str, default="sequential,random", help="sequential / random (comma-separated)")
     p.add_argument("--warmup", type=int, default=5, help="warmup iters per case")
     p.add_argument("--iters", type=int, default=20, help="timed iters per case")
+    p.add_argument("--report-interval", type=int, default=0,
+                   help="print live bandwidth every N timed iters (0=off)")
+    p.add_argument("--duration", type=float, default=0.0,
+                   help="run each case for N seconds instead of --iters (0=off)")
+    p.add_argument("--report-sec", type=float, default=0.0,
+                   help="print live bandwidth every N wall-clock seconds (0=off, overrides --report-interval)")
+    p.add_argument("--direction", type=str, default="h2d", choices=["h2d", "d2h"],
+                   help="h2d = index_select gather from host table into GPU; "
+                        "d2h = index_copy_ scatter from GPU into host table")
     p.add_argument("--single", action="store_true", help="single-shot cold run: no warmup, measure exactly ONE call (like real business)")
     p.add_argument("--device", type=str, default="cuda:0", help="target GPU")
     p.add_argument("--pcie-peak", type=float, default=26.0, help="theoretical PCIe peak GB/s")
@@ -193,6 +266,9 @@ def main():
     if args.single:
         args.warmup = 0
         args.iters = 1
+
+    if args.duration > 0 and args.report_sec <= 0 and args.report_interval <= 0:
+        args.report_sec = 1.0
 
     # enable host memory mapping for UVA before any allocation
     _libcudart.cudaSetDeviceFlags(cudaDeviceMapHost)
@@ -208,15 +284,22 @@ def main():
     elem = torch.empty(0, dtype=dtype).element_size()
 
     print("=" * 72)
-    print("torch.index_select H2D (UVA host-backed) gather bandwidth test")
+    if args.direction == "d2h":
+        print("torch.index_copy_ D2H (GPU -> UVA host-backed) scatter bandwidth test")
+    else:
+        print("torch.index_select H2D (UVA host-backed) gather bandwidth test")
     print("=" * 72)
     print("GPU    : %s" % torch.cuda.get_device_name(device))
+    print("direction        : %s" % args.direction.upper())
     print("host table rows  : {:,}".format(args.num_rows))
     print("dtype  : %s (%d bytes/elem)" % (args.dtype, elem))
     print("hidden dims      : %s" % hiddens)
     print("gather batches   : %s" % batches)
     print("modes: %s" % modes)
     print("warmup/iters     : %d/%d%s" % (args.warmup, args.iters, "  [SINGLE-SHOT COLD RUN]" if args.single else ""))
+    if args.duration > 0:
+        print("duration mode    : %.1f s per case, report every %.1f s" % (
+            args.duration, args.report_sec if args.report_sec > 0 else 1.0))
     print("PCIe peak ref    : %s GB/s" % args.pcie_peak)
 
     all_results = []
@@ -234,7 +317,19 @@ def main():
             for gb in batches:
                 if gb > args.num_rows:
                     continue
-                hidden_results.append(run_case(weight, gb, mode, device, args.warmup, args.iters))
+                src = None
+                if args.direction == "d2h":
+                    # contiguous GPU-resident source, mirrors HND load_d2h_source
+                    src = torch.empty((gb, hidden), dtype=dtype, device=device)
+                    if dtype in (torch.float16, torch.bfloat16, torch.float32):
+                        src.normal_()
+                    else:
+                        src.random_(0, 100)
+                hidden_results.append(run_case(weight, gb, mode, device, args.warmup,
+                                               args.iters, args.report_interval,
+                                               args.duration, args.report_sec,
+                                               args.direction, src))
+                del src
         all_results.extend(hidden_results)
         print_table(hidden_results, args.pcie_peak)
         table.free()
