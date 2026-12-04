@@ -1,0 +1,33 @@
+# device 0: NVIDIA H20, SMs=78, copyEngines=3, pci=0000:03:00, driverAPI=12080, runtime=12080
+# executor pinned to core 8
+# buf=1030MiB, block=512, bucket=1x chunk, warmup=0.5s, duration=2s, R=0 pauses submission
+# workload layout=discrete N=1024 M=1048576 q=1 batch_bytes=1073741824 chunk_bytes=1048576 span_bytes=1077932032
+# verify ce h2d N=1024 M=1048576 q=1 grid=-1: OK
+[1/24] ce h2d K=1 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=40.5505 GB/s p5=40.4950 p95=40.5799 submit=1.51us peak=1 pending=1 drain=24.47us
+[2/24] ce h2d K=2 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=50.3935 GB/s p5=50.3516 p95=50.4166 submit=1.58us peak=2 pending=2 drain=40.08us
+[3/24] ce h2d K=3 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=50.3935 GB/s p5=50.3516 p95=50.4155 submit=1.56us peak=3 pending=3 drain=44.99us
+[4/24] ce h2d K=4 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=47.9063 GB/s p5=42.4558 p95=50.4155 submit=1.53us peak=4 pending=4 drain=73.83us
+[5/24] ce h2d K=8 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=50.4009 GB/s p5=50.3736 p95=50.4155 submit=1.57us peak=8 pending=8 drain=164.76us
+[6/24] ce h2d K=16 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=50.4014 GB/s p5=50.3736 p95=50.4155 submit=1.62us peak=16 pending=16 drain=316.14us
+# verify ce d2h N=1024 M=1048576 q=1 grid=-1: OK
+[7/24] ce d2h K=1 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=37.2391 GB/s p5=37.2035 p95=37.2664 submit=1.48us peak=1 pending=1 drain=4.00us
+[8/24] ce d2h K=2 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=45.2812 GB/s p5=45.2565 p95=45.2985 submit=1.55us peak=2 pending=2 drain=40.63us
+[9/24] ce d2h K=3 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=45.2859 GB/s p5=45.2765 p95=45.2985 submit=1.55us peak=3 pending=3 drain=50.64us
+[10/24] ce d2h K=4 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=45.2896 GB/s p5=45.2775 p95=45.3195 submit=1.54us peak=4 pending=4 drain=69.90us
+[11/24] ce d2h K=8 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=45.2880 GB/s p5=45.2765 p95=45.2995 submit=1.54us peak=8 pending=8 drain=167.37us
+[12/24] ce d2h K=16 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=-1/0/0 block=0  bw=45.2854 GB/s p5=45.2765 p95=45.2985 submit=1.54us peak=16 pending=16 drain=358.74us
+# verify sm h2d N=1024 M=1048576 q=1 grid=0: OK
+[13/24] sm h2d K=1 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=36.6640 GB/s p5=36.6152 p95=36.7211 submit=1.64us peak=1 pending=1 drain=27.04us
+[14/24] sm h2d K=2 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=44.6012 GB/s p5=44.5215 p95=44.6693 submit=1.73us peak=2 pending=2 drain=38.97us
+[15/24] sm h2d K=3 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=44.6085 GB/s p5=44.5435 p95=44.6693 submit=1.73us peak=3 pending=3 drain=65.76us
+[16/24] sm h2d K=4 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=44.6138 GB/s p5=44.5435 p95=44.6693 submit=1.76us peak=4 pending=4 drain=74.59us
+[17/24] sm h2d K=8 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=44.6148 GB/s p5=44.5634 p95=44.6693 submit=1.75us peak=8 pending=8 drain=186.06us
+[18/24] sm h2d K=16 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=44.2494 GB/s p5=44.1870 p95=44.2929 submit=1.76us peak=16 pending=16 drain=356.81us
+# verify sm d2h N=1024 M=1048576 q=1 grid=0: OK
+[19/24] sm d2h K=1 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=35.2096 GB/s p5=34.8872 p95=35.3381 submit=1.70us peak=1 pending=1 drain=20.93us
+[20/24] sm d2h K=2 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=42.5313 GB/s p5=42.4873 p95=42.5722 submit=1.74us peak=2 pending=2 drain=40.13us
+[21/24] sm d2h K=3 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=42.5260 GB/s p5=42.4673 p95=42.5732 submit=1.76us peak=3 pending=3 drain=72.83us
+[22/24] sm d2h K=4 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=42.5350 GB/s p5=42.4883 p95=42.5732 submit=1.75us peak=4 pending=4 drain=96.18us
+[23/24] sm d2h K=8 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=42.5213 GB/s p5=42.4873 p95=42.5722 submit=1.77us peak=8 pending=8 drain=186.06us
+[24/24] sm d2h K=16 N=1024 M=1048576 q=1 chunk=1MiB R=inf grid=0/78/78 block=512  bw=42.1035 GB/s p5=42.0689 p95=42.1528 submit=1.76us peak=16 pending=16 drain=387.37us
+# wrote results/k_1024KiB_20261202/result.csv

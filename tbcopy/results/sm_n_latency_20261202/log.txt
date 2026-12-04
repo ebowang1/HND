@@ -1,0 +1,59 @@
+# device 0: NVIDIA H20, SMs=78, copyEngines=3, pci=0000:03:00, driverAPI=12080, runtime=12080
+# executor pinned to core 8
+# buf=1GiB, block=512, bucket=1x chunk, warmup=0.5s, duration=2s, R=0 pauses submission
+# workload layout=discrete N=64 M=1024 q=64 batch_bytes=65536 chunk_bytes=65536 span_bytes=323584
+# verify sm h2d N=64 M=1024 q=64 grid=0: OK
+[1/22] sm h2d K=2 N=64 M=1024 q=64 chunk=64KiB R=inf grid=0/78/8 block=512  bw=12.2784 GB/s p5=12.2511 p95=12.2987 submit=1.71us peak=2 pending=2 drain=6.14us
+# verify sm d2h N=64 M=1024 q=64 grid=0: OK
+[2/22] sm d2h K=2 N=64 M=1024 q=64 chunk=64KiB R=inf grid=0/78/8 block=512  bw=12.9448 GB/s p5=12.8822 p95=12.9843 submit=1.69us peak=2 pending=2 drain=8.46us
+# workload layout=discrete N=128 M=1024 q=128 batch_bytes=131072 chunk_bytes=131072 span_bytes=651264
+# verify sm h2d N=128 M=1024 q=128 grid=0: OK
+[3/22] sm h2d K=2 N=128 M=1024 q=128 chunk=128KiB R=inf grid=0/78/16 block=512  bw=21.7192 GB/s p5=21.6839 p95=21.7712 submit=1.73us peak=2 pending=2 drain=8.67us
+# verify sm d2h N=128 M=1024 q=128 grid=0: OK
+[4/22] sm d2h K=2 N=128 M=1024 q=128 chunk=128KiB R=inf grid=0/78/16 block=512  bw=22.7405 GB/s p5=22.1489 p95=22.8618 submit=1.71us peak=2 pending=2 drain=9.92us
+# workload layout=discrete N=256 M=1024 q=256 batch_bytes=262144 chunk_bytes=262144 span_bytes=1306624
+# verify sm h2d N=256 M=1024 q=256 grid=0: OK
+[5/22] sm h2d K=2 N=256 M=1024 q=256 chunk=256KiB R=inf grid=0/78/32 block=512  bw=31.0579 GB/s p5=30.9589 p95=31.1220 submit=1.75us peak=2 pending=2 drain=15.43us
+# verify sm d2h N=256 M=1024 q=256 grid=0: OK
+[6/22] sm d2h K=2 N=256 M=1024 q=256 chunk=256KiB R=inf grid=0/78/32 block=512  bw=28.7080 GB/s p5=28.6529 p95=28.7834 submit=1.70us peak=2 pending=2 drain=16.40us
+# workload layout=discrete N=512 M=1024 q=512 batch_bytes=524288 chunk_bytes=524288 span_bytes=2617344
+# verify sm h2d N=512 M=1024 q=512 grid=0: OK
+[7/22] sm h2d K=2 N=512 M=1024 q=512 chunk=512KiB R=inf grid=0/78/64 block=512  bw=39.2647 GB/s p5=39.1748 p95=39.3321 submit=1.75us peak=2 pending=2 drain=22.71us
+# verify sm d2h N=512 M=1024 q=512 grid=0: OK
+[8/22] sm d2h K=2 N=512 M=1024 q=512 chunk=512KiB R=inf grid=0/78/64 block=512  bw=37.9026 GB/s p5=37.8525 p95=37.9705 submit=1.73us peak=2 pending=2 drain=13.82us
+# workload layout=discrete N=1024 M=1024 q=1024 batch_bytes=1048576 chunk_bytes=1048576 span_bytes=5238784
+# verify sm h2d N=1024 M=1024 q=1024 grid=0: OK
+[9/22] sm h2d K=2 N=1024 M=1024 q=1024 chunk=1MiB R=inf grid=0/78/78 block=512  bw=45.3609 GB/s p5=45.2985 p95=45.4243 submit=1.77us peak=2 pending=2 drain=29.23us
+# verify sm d2h N=1024 M=1024 q=1024 grid=0: OK
+[10/22] sm d2h K=2 N=1024 M=1024 q=1024 chunk=1MiB R=inf grid=0/78/78 block=512  bw=43.8226 GB/s p5=43.7676 p95=43.8724 submit=1.75us peak=2 pending=2 drain=34.34us
+# workload layout=discrete N=2048 M=1024 q=2048 batch_bytes=2097152 chunk_bytes=2097152 span_bytes=10481664
+# verify sm h2d N=2048 M=1024 q=2048 grid=0: OK
+[11/22] sm h2d K=2 N=2048 M=1024 q=2048 chunk=2MiB R=inf grid=0/78/78 block=512  bw=48.5344 GB/s p5=48.4862 p95=48.5721 submit=1.82us peak=2 pending=2 drain=85.04us
+# verify sm d2h N=2048 M=1024 q=2048 grid=0: OK
+[12/22] sm d2h K=2 N=2048 M=1024 q=2048 chunk=2MiB R=inf grid=0/78/78 block=512  bw=44.9724 GB/s p5=41.0014 p95=46.6826 submit=1.84us peak=2 pending=2 drain=87.40us
+# workload layout=discrete N=4096 M=1024 q=4096 batch_bytes=4194304 chunk_bytes=4194304 span_bytes=20967424
+# verify sm h2d N=4096 M=1024 q=4096 grid=0: OK
+[13/22] sm h2d K=2 N=4096 M=1024 q=4096 chunk=4MiB R=inf grid=0/78/78 block=512  bw=50.6273 GB/s p5=50.5833 p95=50.6672 submit=1.93us peak=2 pending=2 drain=85.70us
+# verify sm d2h N=4096 M=1024 q=4096 grid=0: OK
+[14/22] sm d2h K=2 N=4096 M=1024 q=4096 chunk=4MiB R=inf grid=0/78/78 block=512  bw=49.1426 GB/s p5=49.0734 p95=49.1572 submit=1.92us peak=2 pending=2 drain=121.59us
+# workload layout=discrete N=8192 M=1024 q=8192 batch_bytes=8388608 chunk_bytes=8388608 span_bytes=41938944
+# verify sm h2d N=8192 M=1024 q=8192 grid=0: OK
+[15/22] sm h2d K=2 N=8192 M=1024 q=8192 chunk=8MiB R=inf grid=0/78/78 block=512  bw=51.8542 GB/s p5=51.8416 p95=52.0094 submit=2.03us peak=2 pending=2 drain=274.26us
+# verify sm d2h N=8192 M=1024 q=8192 grid=0: OK
+[16/22] sm d2h K=2 N=8192 M=1024 q=8192 chunk=8MiB R=inf grid=0/78/78 block=512  bw=50.0800 GB/s p5=49.9961 p95=50.1639 submit=2.02us peak=2 pending=2 drain=179.65us
+# workload layout=discrete N=16384 M=1024 q=16384 batch_bytes=16777216 chunk_bytes=16777216 span_bytes=83881984
+# verify sm h2d N=16384 M=1024 q=16384 grid=0: OK
+[17/22] sm h2d K=2 N=16384 M=1024 q=16384 chunk=16MiB R=inf grid=0/78/78 block=512  bw=51.8248 GB/s p5=51.6738 p95=52.0094 submit=2.21us peak=2 pending=2 drain=524.48us
+# verify sm d2h N=16384 M=1024 q=16384 grid=0: OK
+[18/22] sm d2h K=2 N=16384 M=1024 q=16384 chunk=16MiB R=inf grid=0/78/78 block=512  bw=50.3652 GB/s p5=50.3316 p95=50.6672 submit=2.22us peak=2 pending=2 drain=570.51us
+# workload layout=discrete N=32768 M=1024 q=32768 batch_bytes=33554432 chunk_bytes=33554432 span_bytes=167768064
+# verify sm h2d N=32768 M=1024 q=32768 grid=0: OK
+[19/22] sm h2d K=2 N=32768 M=1024 q=32768 chunk=32MiB R=inf grid=0/78/78 block=512  bw=52.5462 GB/s p5=52.3449 p95=53.0160 submit=2.48us peak=2 pending=2 drain=1114.55us
+# verify sm d2h N=32768 M=1024 q=32768 grid=0: OK
+[20/22] sm d2h K=2 N=32768 M=1024 q=32768 chunk=32MiB R=inf grid=0/78/78 block=512  bw=50.6672 GB/s p5=50.3316 p95=51.0027 submit=2.55us peak=2 pending=2 drain=1188.57us
+# workload layout=discrete N=65536 M=1024 q=65536 batch_bytes=67108864 chunk_bytes=67108864 span_bytes=335540224
+# verify sm h2d N=65536 M=1024 q=65536 grid=0: OK
+[21/22] sm h2d K=2 N=65536 M=1024 q=65536 chunk=64MiB R=inf grid=0/78/78 block=512  bw=52.8482 GB/s p5=52.3449 p95=53.6871 submit=2.96us peak=2 pending=2 drain=1804.35us
+# verify sm d2h N=65536 M=1024 q=65536 grid=0: OK
+[22/22] sm d2h K=2 N=65536 M=1024 q=65536 chunk=64MiB R=inf grid=0/78/78 block=512  bw=50.6672 GB/s p5=49.6606 p95=51.0027 submit=2.99us peak=2 pending=2 drain=2307.47us
+# wrote results/sm_n_latency_20261202/result.csv

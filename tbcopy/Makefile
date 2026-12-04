@@ -12,7 +12,10 @@ $(BIN): src/tbcopy.cu
 	@mkdir -p build
 	$(NVCC) $(NVCCFLAGS) -o $@ $< -lpthread
 
+test:
+	python3 tests/test_tbcopy.py
+
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all clean test

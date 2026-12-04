@@ -31,6 +31,8 @@ def fmt(v):
 
 
 CONTEXT_FIELDS = ("gpu", "pci_bus_id", "core", "buf_bytes", "bucket", "warmup_s", "duration_s", "bin_ms", "verified")
+LAYOUT_FIELDS = ("layout", "gap_bytes", "order", "seed")
+BLOCK_FIELDS = ("num_blocks", "block_bytes", "chunk_blocks")
 GRID_FIELDS = ("grid_config", "grid_cap", "grid_actual", "block")
 
 
@@ -54,9 +56,105 @@ def grid_head(grid):
     return f"G={label}, block={block}"
 
 
+def make_block_tables(rows, metric, sweep, aggregate):
+    contexts = OrderedDict()
+    for row in rows:
+        if any(row.get(field) in (None, "") for field in BLOCK_FIELDS + LAYOUT_FIELDS):
+            raise ValueError("incomplete discrete block metadata")
+        context = tuple(row.get(field, "未记录") for field in CONTEXT_FIELDS + LAYOUT_FIELDS)
+        contexts.setdefault(context, []).append(row)
+    out = []
+    name, unit = METRIC_NAMES[metric], METRIC_UNITS[metric]
+    for context, data in contexts.items():
+        out.append("## " + ", ".join(f"{key}={value}" for key, value in zip(CONTEXT_FIELDS + LAYOUT_FIELDS, context)) + "\n")
+        samples, actuals = OrderedDict(), {}
+        for row in data:
+            shape = tuple(int(row[field]) for field in BLOCK_FIELDS)
+            n, m, q = shape
+            if min(shape) <= 0 or m % 16:
+                raise ValueError("invalid N/M/q")
+            cb = min(n, q) * m
+            if int(row["chunk_bytes"]) != cb:
+                raise ValueError("chunk bytes do not match N/M/q")
+            grid = grid_key(row)
+            rate = row["rate_gbps"]
+            if rate != "inf" and (not math.isfinite(float(rate)) or float(rate) < 0):
+                raise ValueError("invalid token rate")
+            key = (row["backend"], row["dir"], int(row["k"]), grid, shape, rate)
+            if key in samples and aggregate == "error":
+                raise ValueError(f"duplicate measurement {key}; use --aggregate median for independent repeats")
+            value = float(row[metric])
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("invalid metric value")
+            samples.setdefault(key, []).append(value)
+            if row["backend"] == "sm":
+                actual = int(row["grid_actual"])
+                actual_key = (grid, shape)
+                if actual_key in actuals and actuals[actual_key] != actual:
+                    raise ValueError("inconsistent actual CTA count")
+                actuals[actual_key] = actual
+        values = {key: median(sample) for key, sample in samples.items()}
+        def cell(key):
+            if key not in values:
+                return "—"
+            value = fmt(values[key])
+            return value + (f" (n={len(samples[key])})" if aggregate == "median" else "")
+        rates = sorted({key[-1] for key in values}, key=rate_key)
+        shapes = sorted({key[-2] for key in values})
+        mode = sweep
+        if mode == "auto":
+            sm_only = all(key[0] == "sm" for key in values)
+            grids = {key[3] for key in values}
+            mode = "rate" if len(rates) > 1 else "grid" if sm_only and len(shapes) == 1 and len(grids) > 1 else "chunk"
+        out.append("统计：" + ("独立重复中位数；单元格括号 n 为样本数。\n" if aggregate == "median" else "单次测量。\n"))
+        if mode == "grid":
+            if any(key[0] != "sm" for key in values):
+                raise ValueError("grid tables require --backend sm only")
+            cols = sorted({key[:3] for key in values})
+            for shape in shapes:
+                n, m, q = shape
+                for rate in rates:
+                    out.append(f"### CTA 扫描：N={n}, M={m} B, q={q}, {rate_head(rate)}；{name}（{unit}）\n")
+                    out.append("| 配置 G / block | 实际 CTA（满 chunk） | " + " | ".join(f"{b.upper()} {d.upper()} K={k}" for b, d, k in cols) + " |")
+                    out.append("|---|---:|" + "---:|" * len(cols))
+                    grids = list(dict.fromkeys(key[3] for key in values if key[-2] == shape and key[-1] == rate))
+                    for grid in grids:
+                        out.append(f"| {grid_head(grid)} | {actuals.get((grid, shape), '未记录')} | " + " | ".join(cell((b, d, k, grid, shape, rate)) for b, d, k in cols) + " |")
+                    out.append("")
+        elif mode == "rate":
+            groups = list(dict.fromkeys((key[0], key[1], key[3]) for key in values))
+            for b, d, grid in groups:
+                out.append(f"### {b.upper()} {d.upper()}，{grid_head(grid)}：令牌速率扫描；{name}（{unit}）\n")
+                out.append("| N | M（B） | q | chunk（B，最大） | K | " + " | ".join(rate_head(rate) for rate in rates) + " |")
+                out.append("|---:|---:|---:|---:|---:|" + "---:|" * len(rates))
+                ks = sorted({key[2] for key in values if (key[0], key[1], key[3]) == (b, d, grid)})
+                for shape in shapes:
+                    n, m, q = shape
+                    for k in ks:
+                        if any((b, d, k, grid, shape, rate) in values for rate in rates):
+                            out.append(f"| {n} | {m} | {q} | {min(n, q)*m} | {k} | " + " | ".join(cell((b, d, k, grid, shape, rate)) for rate in rates) + " |")
+                out.append("")
+        else:
+            cols = list(dict.fromkeys(key[:4] for key in values))
+            for rate in rates:
+                title = {"block-size": "块大小 M 基线", "block-count": "块数 N 基线", "chunk": "聚合块数 q 扫描"}.get(mode, "离散 N×M 搬运")
+                out.append(f"### {title}，{rate_head(rate)}；{name}（{unit}）\n")
+                out.append("| N | M（B） | q | D=N×M（B） | chunk（B，最大） | " + " | ".join(f"{b.upper()} {d.upper()} K={k}" + (f" {grid_head(grid)}" if b == "sm" else "") for b, d, k, grid in cols) + " |")
+                out.append("|---:|---:|---:|---:|---:|" + "---:|" * len(cols))
+                for shape in shapes:
+                    n, m, q = shape
+                    out.append(f"| {n} | {m} | {q} | {n*m} | {min(n, q)*m} | " + " | ".join(cell((b, d, k, grid, shape, rate)) for b, d, k, grid in cols) + " |")
+                out.append("")
+    return "\n".join(out)
+
+
 def make_tables(rows, metric="bw_gbps", sweep="auto", aggregate="error"):
     if not rows:
         raise ValueError("empty csv")
+    if any(row.get("layout") == "discrete" for row in rows):
+        if any(row.get("layout") != "discrete" for row in rows):
+            raise ValueError("do not mix discrete and contiguous measurements")
+        return make_block_tables(rows, metric, sweep, aggregate)
     contexts = OrderedDict()
     for row in rows:
         context = tuple(row.get(field, "未记录") for field in CONTEXT_FIELDS)
@@ -138,7 +236,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("csv")
     ap.add_argument("--metric", default="bw_gbps", choices=list(METRIC_NAMES))
-    ap.add_argument("--sweep", choices=("auto", "chunk", "rate", "grid"), default="auto")
+    ap.add_argument("--sweep", choices=("auto", "chunk", "rate", "grid", "block-size", "block-count"), default="auto")
     ap.add_argument("--aggregate", choices=("error", "median"), default="error")
     ap.add_argument("-o", "--out", help="write Markdown here (also printed)")
     a = ap.parse_args()
