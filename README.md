@@ -1,5 +1,7 @@
 # HND — Host DDR → NIC → Device HBM 离散小数据传输
 
+> 与 In-Kernel QoS 的三路对照实现、实测结果和使用方式见 `DUALPATH_DESIGN.md`。
+
 一个独立模块，实现**不走常规 PCIe H2D 拷贝**的主机到设备数据搬运：由 GPU kernel 主动发起单边 RDMA READ，
 让网卡从固定住的 host DDR 取数，再直接 DMA 写入 GPU HBM。目标负载是**大量离散小块**（默认 1K个 1KB）。
 
